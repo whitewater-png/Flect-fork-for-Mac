@@ -30,6 +30,8 @@ const MAX_HEIGHT: u32 = 4320;
 pub const HEIGHTS: [u32; 5] = [480, 720, 1080, 1440, 2160];
 /// A single download larger than this is refused by yt-dlp.
 const MAX_FILE_SIZE: &str = "8G";
+/// yt-dlp format order for video: H.264 and AAC first, so QuickTime and Finder can play the mp4.
+const COMPAT_SORT: &str = "vcodec:h264,res,acodec:aac";
 /// The largest playlist a single download may expand to (`--playlist-items 1..N`).
 pub const MAX_PLAYLIST_ITEMS: u32 = 20;
 /// The system sips: it decodes HEIC / HEIF / AVIF, which the pipeline's own decoders do not.
@@ -210,6 +212,14 @@ pub fn build_args(
             args.extend([
                 "-f".into(),
                 selector,
+                // Prefer H.264 video and AAC audio. Left alone, yt-dlp picks VP9/AV1 with Opus on
+                // sites like YouTube, and QuickTime and Finder cannot play that inside an mp4.
+                // Only an order, not a filter: a site without H.264 still gets its best format.
+                // H.264 wins over resolution, so when a site offers H.264 only at a lower
+                // resolution, that is what comes (YouTube's H.264 stops at 1080p, so 4K arrives
+                // as 1080p). Playable beats sharper here.
+                "-S".into(),
+                COMPAT_SORT.into(),
                 "--merge-output-format".into(),
                 "mp4".into(),
             ]);
@@ -1002,12 +1012,35 @@ mod tests {
                 "%(title).100B [%(id)s].%(ext)s",
                 "-f",
                 "bv*[height<=?720]+ba/b[height<=?720]",
+                "-S",
+                "vcodec:h264,res,acodec:aac",
                 "--merge-output-format",
                 "mp4",
                 "--",
                 "https://example.com/v",
             ]
         );
+    }
+
+    #[test]
+    fn video_prefers_quicktime_playable_codecs_but_audio_does_not_sort() {
+        let v = build_args(
+            "https://example.com/v",
+            Kind::Video { max_height: None },
+            Path::new("/o"),
+            Path::new("/w"),
+            1,
+        );
+        let i = v.iter().position(|s| s == "-S").expect("video sorts formats");
+        assert_eq!(v[i + 1], "vcodec:h264,res,acodec:aac");
+        let a = build_args(
+            "https://example.com/v",
+            Kind::Audio,
+            Path::new("/o"),
+            Path::new("/w"),
+            1,
+        );
+        assert!(!a.iter().any(|s| s == "-S"));
     }
 
     #[test]
